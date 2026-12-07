@@ -160,7 +160,27 @@
     .header-inner{padding:12px 16px;}
     .footer-wrap{padding:0 18px;}
   }
+
+  /* ---------- Cloudflare Turnstile（ボット対策）・送信結果の表示 ---------- */
+  .cf-box{display:flex;justify-content:center;min-height:65px;margin:0 0 18px;}
+  .form-error{
+    display:none;margin:16px auto 0;max-width:460px;padding:12px 16px;border-radius:6px;
+    background:#FDE9EB;border:1px solid #F3B8BE;color:#8A1F2B;font-size:0.84rem;line-height:1.7;text-align:left;
+  }
+  .form-error.show{display:block;}
+  .btn:disabled{opacity:.6;cursor:wait;transform:none;}
+
+  /* ---------- 巻末特典（診断シート）からの引き継ぎ表示 ---------- */
+  .tokuten-note{display:none;background:#fff;border:2px solid var(--sky-400);border-radius:10px;padding:16px 18px;margin:0 0 26px;font-size:0.86rem;color:var(--navy-800);}
+  .tokuten-note.show{display:block;}
+  .tokuten-note b{display:block;color:var(--navy-950);font-size:0.95rem;margin-bottom:4px;}
+  .tokuten-note .urgent{margin-top:10px;padding:10px 12px;border-radius:6px;background:#FDE9EB;border:1px solid #F3B8BE;color:#8A1F2B;}
 </style>
+<!-- Cloudflare Turnstile（ボット対策）の読み込み -->
+<script>
+  window.sgpTurnstileReady = new Promise(function(resolve){ window.onSgpTurnstileLoad = resolve; });
+</script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onSgpTurnstileLoad" async defer></script>
 </head>
 <body>
 
@@ -195,6 +215,14 @@
 </section>
 
 <div class="form-wrap">
+
+  <!-- 巻末特典（利益・資金繰り診断シート）から来た場合だけ表示 -->
+  <div class="tokuten-note" id="tokutenNote" role="status">
+    <b>診断結果を引き継ぎました</b>
+    巻末特典「利益・資金繰り診断シート」の結果を、下の「ご相談内容の詳細」に入れています。<br>
+    内容をご確認のうえ、面談のご希望（方法・日時など）を書き足して送信してください。不要な部分は消してもかまいません。
+    <div class="urgent" id="tokutenUrgent" hidden>支払い遅延や資金不足が発生している場合、または今月・来月の支払いに懸念がある場合は、面談を待たず、できるだけ早く税理士・金融機関などへ現状を共有してください。</div>
+  </div>
 
   <form id="contactForm">
     <div class="field">
@@ -237,8 +265,12 @@
       <span><a href="privacy.html" style="color:var(--navy-800);">プライバシーポリシー</a>に同意の上、送信します。</span>
     </label>
 
+    <!-- Cloudflare Turnstile（ボット対策）。通常はクリック不要で自動的に確認されます -->
+    <div class="cf-box" id="cfContact"></div>
+
     <div class="submit-row">
       <button type="submit" class="btn">送信する</button>
+      <p class="form-error" id="contactError" role="alert"></p>
       <p class="note">送信後、2営業日以内に担当よりご連絡いたします。</p>
     </div>
   </form>
@@ -277,10 +309,60 @@
   // GAS Web App のURL（デプロイ後に発行されたURLに書き換えてください）
   const GAS_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbwKV1HM1Qp1aqzx7_emKJdB2mnCH4PPO2ro2pxkOg3aRotIX6aQBdZZU8pNGuyAcrhV/exec';
 
-  document.getElementById('contactForm').addEventListener('submit', function(e){
+  // Cloudflare Turnstile のサイトキー（Cloudflareの管理画面で発行した「サイトキー」を貼り付けます）
+  // ※ toolbox.html にも同じサイトキーを貼ってください
+  const TURNSTILE_SITEKEY = '0x4AAAAAAFiEpeCj_QisAmki';
+
+  // 困ったときの連絡先（送信できなかったときの案内に表示）
+  const FALLBACK_MAIL = 'info3208@solid-grow-prosper.jp';
+
+  const form = document.getElementById('contactForm');
+  const submitBtn = form.querySelector('button[type="submit"]');
+  const errorBox = document.getElementById('contactError');
+  let cfWidgetId = null;
+
+  // ---- Turnstile の表示 ----
+  window.sgpTurnstileReady.then(function(){
+    cfWidgetId = turnstile.render('#cfContact', {
+      sitekey: TURNSTILE_SITEKEY,
+      language: 'ja',
+      theme: 'light',
+      action: 'contact'
+    });
+  });
+
+  function showError(msg){
+    errorBox.textContent = msg;
+    errorBox.classList.add('show');
+  }
+  function hideError(){
+    errorBox.textContent = '';
+    errorBox.classList.remove('show');
+  }
+  function resetButton(){
+    submitBtn.disabled = false;
+    submitBtn.textContent = '送信する';
+  }
+  // 確認用のトークンは1回しか使えないので、送信に失敗したら取り直す
+  function resetTurnstile(){
+    if(cfWidgetId !== null && window.turnstile){ turnstile.reset(cfWidgetId); }
+  }
+
+  form.addEventListener('submit', function(e){
     e.preventDefault();
-    const form = this;
-    const submitBtn = form.querySelector('button[type="submit"]');
+    hideError();
+
+    // セキュリティ確認が終わっているか
+    if(!window.turnstile || cfWidgetId === null){
+      showError('セキュリティ確認を読み込めませんでした。ページを再読み込みしてからお試しください。解決しない場合は、お手数ですが ' + FALLBACK_MAIL + ' 宛にメールでご連絡ください。');
+      return;
+    }
+    const token = turnstile.getResponse(cfWidgetId);
+    if(!token){
+      showError('セキュリティ確認が完了していません。「送信する」ボタンの上の確認欄に緑のチェックマークが表示されてから、もう一度押してください。');
+      return;
+    }
+
     submitBtn.disabled = true;
     submitBtn.textContent = '送信中…';
 
@@ -290,26 +372,58 @@
       company: form.company.value,
       email: form.email.value,
       tel: form.tel.value,
-      message: form.message.value
+      message: form.message.value,
+      turnstileToken: token
     };
 
     fetch(GAS_WEBAPP_URL, {
       method: 'POST',
-      mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload)
     })
-    .then(function(){
-      form.style.display = 'none';
-      document.getElementById('thanksPanel').classList.add('show');
+    .then(function(res){ return res.json(); })
+    .then(function(result){
+      if(result && result.status === 'ok'){
+        form.style.display = 'none';
+        document.getElementById('thanksPanel').classList.add('show');
+        return;
+      }
+      resetButton();
+      resetTurnstile();
+      if(result && result.reason === 'turnstile'){
+        showError('セキュリティ確認ができなかったため、送信できませんでした。確認欄に緑のチェックマークが表示されてから、もう一度「送信する」を押してください。');
+      } else {
+        showError('送信できませんでした。入力内容をご確認のうえ、もう一度お試しください。解決しない場合は、お手数ですが ' + FALLBACK_MAIL + ' 宛にメールでご連絡ください。');
+      }
+      console.error(result);
     })
     .catch(function(err){
-      submitBtn.disabled = false;
-      submitBtn.textContent = '送信する';
-      alert('送信に失敗しました。時間をおいて再度お試しください。');
+      resetButton();
+      resetTurnstile();
+      showError('通信エラーのため送信できませんでした。時間をおいて、もう一度お試しください。解決しない場合は、お手数ですが ' + FALLBACK_MAIL + ' 宛にメールでご連絡ください。');
       console.error(err);
     });
   });
+</script>
+
+<script>
+  // ---- 巻末特典（利益・資金繰り診断シート）からの引き継ぎ ----
+  // 診断ページ（/tokuten/…/）で「面談を申し込む」を押した場合だけ動きます。
+  // 引き継ぐのは点数・タイプなどで、個人を特定する情報は含みません。
+  (function(){
+    if(!/[?&]from=tokuten(&|$)/.test(location.search)) return;
+    var data = null;
+    try{ data = JSON.parse(sessionStorage.getItem('sgpTokutenResult') || 'null'); }catch(e){}
+    if(!data || !data.text) return;
+    var f = document.getElementById('contactForm');
+    f.category.value = '社外CFO・財務のご相談';
+    if(!f.message.value) f.message.value = data.text;
+    f.message.style.minHeight = '360px';
+    document.getElementById('tokutenNote').classList.add('show');
+    if(data.urgent) document.getElementById('tokutenUrgent').hidden = false;
+    var h = document.querySelector('.page-head h1'); if(h) h.textContent = '無料個別面談のお申込み';
+    var p = document.querySelector('.page-head p'); if(p) p.textContent = '巻末特典「利益・資金繰り診断シート」の結果をもとに、60分の無料個別面談をご案内しています。';
+  })();
 </script>
 
 </body>
